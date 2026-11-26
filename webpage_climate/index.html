@@ -777,6 +777,7 @@
   <script src="https://unpkg.com/@babel/standalone@7.23.5/babel.min.js"></script>
 
   <script type="text/babel" data-v="20260423-1">
+    const DATA_V = '?v=' + Date.now();  // evita que el navegador use CSV/GeoJSON en cache
     const { useState, useEffect, useRef, useMemo } = React;
 
     // ─── Constants ────────────────────────────────────────────────────────────
@@ -1856,7 +1857,7 @@
         if (_municipiosGeo) {
           setGeoReady(true);
         } else {
-          fetch('data/municipios_alertas.geojson')
+          fetch('data/municipios_alertas.geojson' + DATA_V)
             .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
             .then(geo => { _municipiosGeo = geo; setGeoReady(true); })
             .catch(err => console.error('Error cargando GeoJSON:', err));
@@ -1999,7 +2000,7 @@
           if (_municipiosGeoHist) {
             setGeoReady(true);
           } else {
-            fetch('data/alerta_historica_municipal.geojson')
+            fetch('data/alerta_historica_municipal.geojson' + DATA_V)
               .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
               .then(geo => { _municipiosGeoHist = geo; setGeoReady(true); })
               .catch(err => console.error('Error cargando GeoJSON histórico:', err));
@@ -2007,7 +2008,7 @@
         } else if (_municipiosGeo) {
           setGeoReady(true);
         } else {
-          fetch('data/municipios_alertas.geojson')
+          fetch('data/municipios_alertas.geojson' + DATA_V)
             .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
             .then(geo => { _municipiosGeo = geo; setGeoReady(true); })
             .catch(err => console.error('Error cargando GeoJSON:', err));
@@ -4160,7 +4161,7 @@
         if (_municipiosGeo) {
           setGeoReady(true);
         } else {
-          fetch('data/municipios_alertas.geojson')
+          fetch('data/municipios_alertas.geojson' + DATA_V)
             .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
             .then(geo => { _municipiosGeo = geo; setGeoReady(true); })
             .catch(err => console.error('Error cargando GeoJSON:', err));
@@ -4382,7 +4383,7 @@
       // Load simplified GeoJSON for the coordinate checker
       React.useEffect(() => {
         if (!visible || geojsonData || geojsonError) return;
-        fetch('data/areas_protegidas_simple.geojson')
+        fetch('data/areas_protegidas_simple.geojson' + DATA_V)
           .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
           .then(gj => setGeojsonData(gj))
           .catch(err => setGeojsonError('No se pudo cargar el GeoJSON: ' + err.message));
@@ -4839,7 +4840,7 @@
 
       // Load daily precipitation data
       useEffect(() => {
-        Papa.parse('data/datos_municipios.csv', {
+        Papa.parse('data/datos_municipios.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data, errors }) => {
             if (errors.length) console.warn('CSV warnings:', errors);
@@ -4861,7 +4862,7 @@
 
       // Load historical alert data
       useEffect(() => {
-        Papa.parse('data/alerta_historica_municipal.csv', {
+        Papa.parse('data/alerta_historica_municipal.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => {
             const rows = parseHistRows(data);
@@ -4876,7 +4877,7 @@
 
       // Load amenazas municipales
       useEffect(() => {
-        Papa.parse('data/amenazas_municipal.csv', {
+        Papa.parse('data/amenazas_municipal.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => {
             const map = {};
@@ -4904,7 +4905,7 @@
 
       // Load áreas protegidas por municipio (SINAP)
       useEffect(() => {
-        Papa.parse('data/areas_protegidas_municipal.csv', {
+        Papa.parse('data/areas_protegidas_municipal.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => setApData(data),
           error: err => console.warn('No se pudo cargar areas_protegidas_municipal.csv:', err),
@@ -4913,7 +4914,7 @@
 
       // Load incendios último día
       useEffect(() => {
-        Papa.parse('data/incendios_ultimo_dia.csv', {
+        Papa.parse('data/incendios_ultimo_dia.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => setIncendiosData(data),
           error: err => console.warn('No se pudo cargar incendios_ultimo_dia.csv:', err),
@@ -4922,7 +4923,7 @@
 
       // Load territorios étnicos y campesinos por municipio
       useEffect(() => {
-        Papa.parse('data/territorios_municipal.csv', {
+        Papa.parse('data/territorios_municipal.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => setTerrData(data),
           error: err => console.warn('No se pudo cargar territorios_municipal.csv:', err),
@@ -4931,7 +4932,7 @@
 
       // Load ecosistemas estratégicos por municipio
       useEffect(() => {
-        Papa.parse('data/ecosistemas_estrategicos_municipal.csv', {
+        Papa.parse('data/ecosistemas_estrategicos_municipal.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => setEcoData(data),
           error: err => console.warn('No se pudo cargar ecosistemas_estrategicos_municipal.csv:', err),
@@ -4940,7 +4941,7 @@
 
       // Load precipitación acumulada anual por estación (ventana móvil 365 días)
       useEffect(() => {
-        Papa.parse('data/precipitacion_acumulada_anual.csv', {
+        Papa.parse('data/precipitacion_acumulada_anual.csv' + DATA_V, {
           download: true, header: true, skipEmptyLines: true, encoding: 'UTF-8',
           complete: ({ data }) => setAcumAnualData(parseAcumAnualRows(data)),
           error: err => console.warn('No se pudo cargar precipitacion_acumulada_anual.csv:', err),
