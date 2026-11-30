@@ -761,6 +761,7 @@
       box-shadow: 0 8px 32px rgba(0,0,0,0.65) !important;
     }
     .leaflet-popup-tip { background: var(--bg-card) !important; }
+    .anom-pixelado { image-rendering: pixelated; image-rendering: crisp-edges; }   /* celdas CHIRPS sin suavizar */
     .leaflet-popup-content p { margin: 3px 0; }
   </style>
 </head>
@@ -2172,6 +2173,8 @@
         sequias:        { indicador:'sequias',        title: 'Reporte Cartera – Sequía Alta/Severa',    indicadorLabel: 'Sequía recurrente (SPI)',    alertColor: '#e8590c', csv: 'cartera_sequias.csv'        },
         deslizamientos: { indicador:'deslizamientos', title: 'Reporte Cartera – Deslizamientos ALTA',   indicadorLabel: 'Movimientos en masa (SGC)',       alertColor: '#2d6b3c', csv: 'cartera_deslizamientos.csv' },
         incendios:      { indicador:'incendios',      title: 'Reporte Cartera – Puntos de calor',       indicadorLabel: 'Puntos de calor / Incendios (IDEAM)', alertColor: '#c0392b', csv: 'cartera_incendios.csv' },
+        anomalia_sequia:{ indicador:'anomalia_sequia', titulo: 'Sequía del último mes', title: 'Reporte Cartera – Sequía del último mes fuera de lo esperado', indicadorLabel: 'Anomalía mensual de lluvia – sequía (CHIRPS, SPI-1)', alertColor: '#e8590c', csv: 'cartera_anomalia_sequia.csv' },
+        anomalia_exceso:{ indicador:'anomalia_exceso', titulo: 'Exceso de lluvia del último mes', title: 'Reporte Cartera – Exceso de lluvia del último mes fuera de lo esperado', indicadorLabel: 'Anomalía mensual de lluvia – exceso (CHIRPS, SPI-1 y aguaceros)', alertColor: '#3182bd', csv: 'cartera_anomalia_exceso.csv' },
       };
       const cfg = CONFIGS[indicador] ?? CONFIGS.lluvias;
 
@@ -2247,7 +2250,7 @@
 
       return (
         <div className="panel-card">
-          <div className="panel-card-title">An&aacute;lisis de Cartera &middot; {capFirst(indicador)}</div>
+          <div className="panel-card-title">An&aacute;lisis de Cartera &middot; {cfg.titulo ?? capFirst(indicador)}</div>
           <div className="btn-row">
             <button onClick={() => { const a=document.createElement('a'); a.href='data/cartera_municipios_codigos.csv'; a.download='cartera_municipios_codigos.csv'; a.click(); }} className="btn btn-dark">
               &#x1F4CB; Ejemplo
@@ -2768,6 +2771,13 @@
           img: 'data/lluvia.jpeg',
           title: 'Precipitación Acumulada Anual',
           desc: 'Mapa de estaciones IDEAM con precipitación acumulada en la ventana móvil de los últimos 365 días, actualizada al último dato disponible.',
+        },
+        {
+          id: 'anomalia_mensual',
+          accent: '#6741d9',
+          img: 'data/sequia.jpeg',
+          title: 'Anomalía Mensual de Lluvia',
+          desc: '¿La lluvia del último mes fue normal o estuvo fuera de lo esperado? Sequías y excesos por municipio y por coordenada (CHIRPS, celdas de 5 km).',
         },
         {
           id: 'deslizamientos',
@@ -4779,6 +4789,477 @@
 
     // ─── Overview Dashboard (orchestrator) ───────────────────────────────────
 
+    // ─── Anomalía mensual de lluvia (CHIRPS, último mes) ─────────────────────
+    // Datos generados por la sección 7 de scripts_python/lectura rag.ipynb:
+    //   data/anomalia_mes_meta.json       mes analizado, grilla, resumen nacional
+    //   data/anomalia_mes_municipal.csv   una fila por municipio
+    //   data/anomalia_mes_celdas.csv      una fila por celda de 0,05° (consulta por coordenadas)
+    //   data/anomalia_mes_celdas.png      capa de celdas para el mapa
+
+    const ANOM_ESTADOS = { '-3': 'Sequía extrema', '-2': 'Sequía severa', '-1': 'Sequía moderada', '0': 'Normal',
+                           '1': 'Exceso moderado', '2': 'Exceso severo', '3': 'Exceso extremo' };
+    const ANOM_COLORES = { '-3': '#7b2d04', '-2': '#e8590c', '-1': '#f7b267', '0': '#d8d4ce',
+                           '1': '#9ecae1', '2': '#3182bd', '3': '#08306b' };
+    const ANOM_SEQUIA_SIG = ['Sequía severa', 'Sequía extrema'];
+    const ANOM_EXCESO_SIG = ['Exceso severo', 'Exceso extremo'];
+    const anomColorNombre = n => ANOM_COLORES[Object.keys(ANOM_ESTADOS).find(k => ANOM_ESTADOS[k] === n)] ?? '#bbb';
+    const fmtNum = (v, d = 0) => (v === null || v === undefined || v === '' || isNaN(v)) ? '—' : Number(v).toLocaleString('es-CO', { maximumFractionDigits: d, minimumFractionDigits: d });
+    const fmtSigno = (v, d = 2) => (v === null || v === undefined || v === '' || isNaN(v)) ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(d);
+
+    let _anomCache = null;   // { meta, mpios, celdas, idx } compartido entre pestañas
+
+    function cargarAnomalia() {
+      if (_anomCache) return Promise.resolve(_anomCache);
+      const csv = url => new Promise((res, rej) => Papa.parse(url + DATA_V, {
+        download: true, header: true, skipEmptyLines: true, dynamicTyping: true,
+        complete: ({ data }) => res(data), error: rej }));
+      return Promise.all([
+        fetch('data/anomalia_mes_meta.json' + DATA_V).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
+        csv('data/anomalia_mes_municipal.csv'),
+        csv('data/anomalia_mes_celdas.csv'),
+      ]).then(([meta, mpios, celdas]) => {
+        mpios.forEach(m => { m.COD_MPIO = String(m.COD_MPIO).replace(/\.0$/, ''); });
+        const idx = new Map();
+        celdas.forEach(c => idx.set(c.i + '_' + c.j, c));
+        _anomCache = { meta, mpios, celdas, idx };
+        return _anomCache;
+      });
+    }
+
+    // Celda CHIRPS que contiene el punto; si no tiene dato, la celda con dato más cercana (≤ 15 km).
+    function anomBuscarCelda(anom, lat, lon) {
+      const g = anom.meta.grilla;
+      const i0 = Math.round((lat - g.lat0) / g.paso), j0 = Math.round((lon - g.lon0) / g.paso);
+      const distKm = c => 111.2 * Math.hypot(c.lat - lat, (c.lon - lon) * Math.cos(lat * Math.PI / 180));
+      const propia = anom.idx.get(i0 + '_' + j0);
+      if (propia) return { celda: propia, dist: distKm(propia), dentro: true };
+      let mejor = null, dmin = Infinity;
+      for (let di = -3; di <= 3; di++) for (let dj = -3; dj <= 3; dj++) {
+        const c = anom.idx.get((i0 + di) + '_' + (j0 + dj));
+        if (c) { const d = distKm(c); if (d < dmin) { dmin = d; mejor = c; } }
+      }
+      if (mejor && dmin <= 15) return { celda: mejor, dist: dmin, dentro: false };
+      return { celda: null, dist: null, dentro: false };
+    }
+
+    // Texto de interpretación: ¿normal o fuera de lo esperado?
+    function anomLectura(c) {
+      const e = Number(c.estado), n = c.uno_de_cada_anios;
+      const nombre = ANOM_ESTADOS[String(e)];
+      const frec = n && n > 1 ? `un mes así ocurre en promedio 1 de cada ${fmtNum(n)} años` : '';
+      const porAguacero = e >= 2 && Math.abs(c.SPI1) < 1.5;
+      if (Math.abs(e) >= 2) return {
+        titulo: 'FUERA DE LO ESPERADO · ' + nombre, color: ANOM_COLORES[String(e)],
+        texto: porAguacero
+          ? `El total del mes no es extremo, pero hubo un aguacero de 5 días en el percentil ${fmtNum(100 * c.Rx5day_pctl)} de 1981-2010${c.Rx5day_pctl >= 1 ? ' (récord)' : ''}.`
+          : `La lluvia del mes fue ${e < 0 ? 'mucho menor' : 'mucho mayor'} que lo normal para este mes: ${frec}.` };
+      if (Math.abs(e) === 1) return {
+        titulo: nombre + ' · dentro de lo esperado', color: ANOM_COLORES[String(e)],
+        texto: `Lluvia ${e < 0 ? 'por debajo' : 'por encima'} de lo normal, pero dentro del rango esperable (${frec}).` };
+      return { titulo: 'Normal · dentro de lo esperado', color: '#2f9e44', texto: 'La lluvia del mes está dentro del rango habitual para este mes del año.' };
+    }
+
+    function anomPuntoHTML(res, anom, lat, lon, mpioLookup) {
+      const head = `<div style="font-size:11px;color:#888;margin-bottom:4px">Punto ${lat.toFixed(4)}, ${lon.toFixed(4)}</div>`;
+      if (!res.celda) return head + `<b style="color:#c92a2a">Sin dato</b><br><span style="font-size:12px">No hay celda CHIRPS con dato a menos de 15 km (p. ej. San Andrés y Providencia, que CHIRPS no cubre) o la coordenada está fuera de Colombia.</span>`;
+      const c = res.celda, L = anomLectura(c), m = mpioLookup[String(c.cod_mpio)];
+      return head +
+        (m ? `<div style="font-weight:700;font-size:13px;margin-bottom:6px">${m.NOM_MPIO}, ${m.NOM_DPTO}</div>` : '') +
+        `<div style="background:${L.color};color:#fff;border-radius:5px;padding:5px 8px;font-weight:700;font-size:12px;margin-bottom:6px">${L.titulo}</div>` +
+        `<div style="font-size:12px;margin-bottom:6px">${L.texto}</div>` +
+        `<table style="font-size:12px;width:100%">` +
+        `<tr><td>Lluvia del mes</td><td style="text-align:right"><b>${fmtNum(c.P_mm)} mm</b></td></tr>` +
+        `<tr><td>Normal del mes (mediana 1981-2010)</td><td style="text-align:right">${fmtNum(c.P_normal_mm)} mm</td></tr>` +
+        `<tr><td>% de lo normal</td><td style="text-align:right">${fmtNum(c.P_pct_normal)}%</td></tr>` +
+        `<tr><td>SPI-1 (mes)</td><td style="text-align:right"><b>${fmtSigno(c.SPI1)}</b></td></tr>` +
+        `<tr><td>SPI-3 (últimos 3 meses)</td><td style="text-align:right">${fmtSigno(c.SPI3)}</td></tr>` +
+        `<tr><td>Máx. 1 día / 5 días</td><td style="text-align:right">${fmtNum(c.Rx1day_mm)} / ${fmtNum(c.Rx5day_mm)} mm</td></tr>` +
+        `<tr><td>Percentil aguacero 5 días</td><td style="text-align:right">${fmtNum(100 * c.Rx5day_pctl)}</td></tr>` +
+        `</table><div style="font-size:10px;color:#888;margin-top:5px">Celda ${c.lat}, ${c.lon} (${res.dentro ? 'contiene el punto' : 'vecina con dato'}, ${res.dist.toFixed(1)} km) · ${anom.meta.mes_nombre}</div>`;
+    }
+
+    function AnomaliaLegend({ celdas }) {
+      return (
+        <div className="map-legend">
+          <div className="legend-title">Lluvia del mes vs. normal</div>
+          {['-3','-2','-1','0','1','2','3'].map(k => (
+            <div key={k} className="legend-item">
+              <div className="legend-dot" style={{background: ANOM_COLORES[k], borderRadius: celdas ? '2px' : '50%'}} />
+              <span className="legend-label">{ANOM_ESTADOS[k]}</span>
+            </div>
+          ))}
+          {!celdas && <>
+            <hr className="legend-divider" />
+            <div className="legend-item">
+              <div className="legend-dot" style={{border:'2px solid #222', background:'transparent'}} />
+              <span className="legend-label">Fuera de lo esperado</span>
+            </div>
+          </>}
+        </div>
+      );
+    }
+
+    function AnomaliaMap({ anom, mpios, visible, capa }) {
+      const mapDiv = useRef(null), leafletMap = useRef(null), geoRef = useRef(null), imgRef = useRef(null), pinRef = useRef(null);
+      const [geoReady, setGeoReady] = useState(!!_municipiosGeo);
+      const mpioLookup = useMemo(() => { const o = {}; anom.mpios.forEach(m => { o[m.COD_MPIO] = m; }); return o; }, [anom]);
+
+      useEffect(() => {
+        if (leafletMap.current) return;
+        const map = L.map(mapDiv.current, { center: [4.5, -74.0], zoom: 5 });
+        map.createPane('choroPane'); map.getPane('choroPane').style.zIndex = '350';
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+          attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors &middot; Lluvia: CHIRPS (UCSB-CHC)', maxNativeZoom: 16, maxZoom: 19 }).addTo(map);
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+          attribution: '', maxNativeZoom: 16, maxZoom: 19 }).addTo(map);
+        map.fitBounds([[1, -79], [13, -67]]);
+        // Clic en cualquier punto -> resultado de la celda CHIRPS de ese punto
+        map.on('click', e => {
+          const { lat, lng } = e.latlng;
+          const res = anomBuscarCelda(anom, lat, lng);
+          if (pinRef.current) pinRef.current.remove();
+          pinRef.current = L.circleMarker([lat, lng], { radius: 6, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1 }).addTo(map);
+          L.popup({ maxWidth: 300 }).setLatLng(e.latlng).setContent(anomPuntoHTML(res, anom, lat, lng, mpioLookup)).openOn(map);
+        });
+        leafletMap.current = map;
+        if (!_municipiosGeo) {
+          fetch('data/municipios_alertas.geojson' + DATA_V).then(r => r.json())
+            .then(g => { _municipiosGeo = g; setGeoReady(true); }).catch(err => console.error('GeoJSON:', err));
+        }
+      }, []);
+
+      useEffect(() => {
+        if (visible && leafletMap.current) setTimeout(() => { leafletMap.current.invalidateSize(); leafletMap.current.fitBounds([[1, -79], [13, -67]]); }, 60);
+      }, [visible]);
+
+      useEffect(() => {
+        const map = leafletMap.current;
+        if (!map) return;
+        if (geoRef.current) { geoRef.current.remove(); geoRef.current = null; }
+        if (imgRef.current) { imgRef.current.remove(); imgRef.current = null; }
+        if (capa === 'celdas') {
+          imgRef.current = L.imageOverlay('data/anomalia_mes_celdas.png' + DATA_V, anom.meta.bounds,
+            { opacity: 0.9, className: 'anom-pixelado', interactive: false }).addTo(map);
+          return;
+        }
+        if (!geoReady || !_municipiosGeo) return;
+        const visibles = new Set(mpios.map(m => m.COD_MPIO));
+        geoRef.current = L.geoJSON(_municipiosGeo, {
+          filter: f => visibles.has(String(f.properties.COD_MPIO ?? '').replace(/\.0$/, '')),
+          style: f => {
+            const m = mpioLookup[String(f.properties.COD_MPIO ?? '').replace(/\.0$/, '')];
+            const n = m ? m.estado_mes_nombre : 'Sin datos';
+            const fuera = m && m.fuera_de_lo_esperado === 'Sí';
+            return { pane: 'choroPane', fillColor: anomColorNombre(n), fillOpacity: n === 'Normal' ? 0.45 : 0.8,
+                     color: fuera ? '#222' : '#bbb', weight: fuera ? 1.4 : 0.4, opacity: 1 };
+          },
+          onEachFeature: (f, lyr) => {
+            const m = mpioLookup[String(f.properties.COD_MPIO ?? '').replace(/\.0$/, '')];
+            if (!m) return;
+            lyr.bindPopup(
+              `<div style="font-weight:700;font-size:13px">${m.NOM_MPIO}, ${m.NOM_DPTO}</div>` +
+              `<div style="font-size:11px;color:#888;margin-bottom:6px">${anom.meta.mes_nombre} · ${m.n_celdas} celdas · confiabilidad ${m.confiabilidad}</div>` +
+              `<div style="background:${anomColorNombre(m.estado_mes_nombre)};color:#fff;border-radius:5px;padding:4px 8px;font-weight:700;font-size:12px;margin-bottom:6px">${m.estado_mes_nombre}${m.fuera_de_lo_esperado === 'Sí' ? ' · FUERA DE LO ESPERADO' : ''}</div>` +
+              `<table style="font-size:12px;width:100%">` +
+              `<tr><td>Lluvia media del mes</td><td style="text-align:right"><b>${fmtNum(m.P_mm)} mm</b> (${fmtNum(m.P_pct_normal)}% de lo normal)</td></tr>` +
+              `<tr><td>SPI-1 promedio</td><td style="text-align:right"><b>${fmtSigno(m.SPI1)}</b></td></tr>` +
+              `<tr><td>Área en sequía significativa</td><td style="text-align:right">${fmtNum(m.pct_area_sequia_sig)}%</td></tr>` +
+              `<tr><td>Área en exceso significativo</td><td style="text-align:right">${fmtNum(m.pct_area_exceso_sig)}%</td></tr>` +
+              `<tr><td>Últimos 3 meses (SPI-3)</td><td style="text-align:right">${fmtSigno(m.SPI3)} · ${m.estado_3m_nombre}</td></tr>` +
+              `</table><div style="font-size:10px;color:#888;margin-top:5px">Para ver la celda de 5 km de un punto, use la capa «Por celda» o la pestaña «Verificar coordenadas».</div>`,
+              { maxWidth: 300 });
+            lyr.on('click', ev => { L.DomEvent.stopPropagation(ev); });
+          },
+        }).addTo(map);
+      }, [geoReady, mpios, capa, anom]);
+
+      return (
+        <div className="map-panel-wrap" style={{position:'relative'}}>
+          <div ref={mapDiv} className="map-div" />
+          <AnomaliaLegend celdas={capa === 'celdas'} />
+        </div>
+      );
+    }
+
+    function AnomaliaCheckerPanel({ anom }) {
+      const [lat, setLat] = useState(''), [lon, setLon] = useState('');
+      const [res, setRes] = useState(null);
+      const [lote, setLote] = useState(null), [loteErr, setLoteErr] = useState(null);
+      const fileRef = useRef(null);
+      const mpioLookup = useMemo(() => { const o = {}; anom.mpios.forEach(m => { o[m.COD_MPIO] = m; }); return o; }, [anom]);
+      const num = v => parseFloat(String(v ?? '').replace(',', '.'));
+
+      function consultar() {
+        const la = num(lat), lo = num(lon);
+        if (isNaN(la) || isNaN(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) { setRes({ error: true }); return; }
+        setRes({ la, lo, r: anomBuscarCelda(anom, la, lo) });
+      }
+
+      function procesarLote(rows) {
+        if (!rows.length) { setLoteErr('El archivo está vacío.'); return; }
+        const keys = Object.keys(rows[0]);
+        const kLat = keys.find(k => /^\W*lat/i.test(k.trim())), kLon = keys.find(k => /^\W*(lon|lng|long)/i.test(k.trim()));
+        const kId = keys.find(k => /^\W*(id|codigo|cod|cliente|nombre)/i.test(k.trim())) ?? null;
+        if (!kLat || !kLon) { setLoteErr('No se encontraron columnas de latitud y longitud (p. ej. "lat" y "lon").'); return; }
+        const out = rows.map((r, k) => {
+          const la = num(r[kLat]), lo = num(r[kLon]);
+          const base = { id: kId ? r[kId] : k + 1, lat: la, lon: lo };
+          if (isNaN(la) || isNaN(lo)) return { ...base, estado: 'Coordenada inválida' };
+          const q = anomBuscarCelda(anom, la, lo);
+          if (!q.celda) return { ...base, estado: 'Sin dato' };
+          const c = q.celda, m = mpioLookup[String(c.cod_mpio)];
+          return { ...base, municipio: m ? m.NOM_MPIO : '', departamento: m ? m.NOM_DPTO : '', cod_mpio: c.cod_mpio,
+                   distancia_km: +q.dist.toFixed(2), P_mm: c.P_mm, P_normal_mm: c.P_normal_mm, P_pct_normal: c.P_pct_normal,
+                   SPI1: c.SPI1, SPI3: c.SPI3, Rx5day_pctl: c.Rx5day_pctl, estado: ANOM_ESTADOS[String(c.estado)],
+                   fuera_de_lo_esperado: Math.abs(c.estado) >= 2 ? 'Sí' : 'No' };
+        });
+        setLote(out);
+      }
+
+      function cargarLote(e) {
+        const f = e.target.files[0]; if (!f) return;
+        setLoteErr(null); setLote(null);
+        if (/\.xlsx?$/i.test(f.name)) {
+          const rd = new FileReader();
+          rd.onload = ev => { try { const wb = XLSX.read(ev.target.result, { type: 'array' });
+            procesarLote(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' })); }
+            catch (err) { setLoteErr('Error al leer el Excel: ' + err.message); } };
+          rd.readAsArrayBuffer(f);
+        } else {
+          Papa.parse(f, { header: true, skipEmptyLines: true, complete: ({ data }) => procesarLote(data),
+                          error: err => setLoteErr('Error al leer el archivo: ' + err.message) });
+        }
+        e.target.value = '';
+      }
+
+      function bajarCSV(texto, nombre) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([texto], { type: 'text/csv;charset=utf-8;' }));
+        a.download = nombre; a.click();
+      }
+
+      function descargarLote() {
+        const cols = ['id','lat','lon','municipio','departamento','cod_mpio','distancia_km','P_mm','P_normal_mm','P_pct_normal','SPI1','SPI3','Rx5day_pctl','estado','fuera_de_lo_esperado'];
+        const q = v => { const s = v ?? ''; return /[",;\n]/.test(String(s)) ? `"${String(s).replace(/"/g, '""')}"` : s; };
+        bajarCSV('﻿' + [cols.join(','), ...lote.map(r => cols.map(c => q(r[c])).join(','))].join('\r\n'),
+                 `anomalia_lluvia_coordenadas_${anom.meta.mes}.csv`);
+      }
+
+      const inp = { flex:1, minWidth:'120px', padding:'8px 10px', borderRadius:'6px', border:'1px solid var(--border-strong)', background:'var(--bg-primary)', color:'var(--text-primary)', fontSize:'13px' };
+      const resumenLote = lote ? {
+        n: lote.length,
+        seq: lote.filter(r => ANOM_SEQUIA_SIG.includes(r.estado)).length,
+        exc: lote.filter(r => ANOM_EXCESO_SIG.includes(r.estado)).length,
+        sin: lote.filter(r => r.estado === 'Sin dato' || r.estado === 'Coordenada inválida').length } : null;
+
+      return (
+        <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(340px, 1fr))', gap:'16px', alignItems:'start', marginTop:'16px'}}>
+          <div className="panel-card">
+            <div className="panel-card-title">Consultar una ubicaci&oacute;n</div>
+            <p className="hint-text">Coordenadas en grados decimales (WGS84). Tambi&eacute;n puede hacer clic sobre el mapa de la pesta&ntilde;a <b>Mapa</b>.</p>
+            <div style={{display:'flex', gap:'8px', marginBottom:'12px', flexWrap:'wrap'}}>
+              <input value={lat} onChange={e => setLat(e.target.value)} placeholder="Latitud (ej: 6.2442)" style={inp} />
+              <input value={lon} onChange={e => setLon(e.target.value)} placeholder="Longitud (ej: -75.5812)" style={inp}
+                onKeyDown={e => { if (e.key === 'Enter') consultar(); }} />
+              <button onClick={consultar} className="btn btn-primary">Consultar</button>
+            </div>
+            {res && res.error && <div className="error-box">&#x26A0; Ingrese coordenadas v&aacute;lidas.</div>}
+            {res && !res.error && (
+              <div style={{background:'#fff', color:'#222', borderRadius:'8px', padding:'12px'}}
+                dangerouslySetInnerHTML={{__html: anomPuntoHTML(res.r, anom, res.la, res.lo, mpioLookup)}} />
+            )}
+          </div>
+          <div className="panel-card">
+            <div className="panel-card-title">Consultar varias ubicaciones (cartera georreferenciada)</div>
+            <p className="hint-text">CSV o Excel con columnas <code>id</code>, <code>lat</code>, <code>lon</code>. Devuelve el estado de la lluvia del mes en cada punto, listo para descargar.</p>
+            <div className="btn-row">
+              <button onClick={() => bajarCSV('id,lat,lon\r\nBogota,4.711,-74.072\r\nMedellin,6.2442,-75.5812\r\nVillavicencio,4.142,-73.6266\r\n', 'ejemplo_coordenadas.csv')} className="btn btn-dark">&#x1F4CB; Ejemplo</button>
+              <button onClick={() => fileRef.current?.click()} className="btn btn-primary">&#x1F4C2; Cargar coordenadas</button>
+              <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" onChange={cargarLote} style={{display:'none'}} />
+            </div>
+            {loteErr && <div className="error-box">&#x26A0; {loteErr}</div>}
+            {lote && (
+              <div>
+                <div className="cartera-kpi-grid">
+                  <div className="cartera-kpi danger"><div className="cartera-kpi-value">{resumenLote.seq}</div><div className="cartera-kpi-label">en sequ&iacute;a fuera de lo esperado</div></div>
+                  <div className="cartera-kpi"><div className="cartera-kpi-value" style={{color:'#3182bd'}}>{resumenLote.exc}</div><div className="cartera-kpi-label">en exceso fuera de lo esperado</div></div>
+                </div>
+                <div className="hint-text">{resumenLote.n} puntos &middot; {resumenLote.sin} sin dato o con coordenada inv&aacute;lida</div>
+                <div style={{maxHeight:'260px', overflow:'auto', marginBottom:'10px'}}>
+                  <table className="data-table">
+                    <thead><tr><th>Id</th><th>Municipio</th><th className="right">% normal</th><th className="right">SPI-1</th><th>Estado</th></tr></thead>
+                    <tbody>{lote.slice(0, 300).map((r, k) => (
+                      <tr key={k}><td>{String(r.id)}</td><td>{r.municipio || '—'}</td>
+                        <td style={{textAlign:'right'}}>{fmtNum(r.P_pct_normal)}</td><td style={{textAlign:'right'}}>{fmtSigno(r.SPI1)}</td>
+                        <td style={{color: anomColorNombre(r.estado), fontWeight:600}}>{r.estado}</td></tr>))}
+                    </tbody>
+                  </table>
+                </div>
+                <button onClick={descargarLote} className="btn btn-success" style={{width:'100%', justifyContent:'center'}}>&#x1F4BE; Descargar resultados (CSV)</button>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    function AnomaliaTableBox({ rows }) {
+      const ord = useMemo(() => [...rows].filter(r => r.n_celdas > 0)
+        .sort((a, b) => Math.abs(b.estado_mes) - Math.abs(a.estado_mes) || Math.abs(b.SPI1) - Math.abs(a.SPI1)), [rows]);
+      return (
+        <div className="panel-card" style={{overflowX:'auto'}}>
+          <div className="panel-card-title">Municipios ordenados por severidad ({ord.length})</div>
+          <div style={{maxHeight:'560px', overflow:'auto'}}>
+            <table className="data-table">
+              <thead><tr><th>Municipio</th><th>Departamento</th><th className="right">Lluvia (mm)</th><th className="right">% normal</th>
+                <th className="right">SPI-1</th><th className="right">% &aacute;rea sequ&iacute;a sig.</th><th className="right">% &aacute;rea exceso sig.</th>
+                <th>Estado del mes</th><th>&Uacute;ltimos 3 meses</th></tr></thead>
+              <tbody>{ord.map(r => (
+                <tr key={r.COD_MPIO}>
+                  <td>{r.NOM_MPIO}</td><td>{r.NOM_DPTO}</td>
+                  <td style={{textAlign:'right'}}>{fmtNum(r.P_mm)}</td><td style={{textAlign:'right'}}>{fmtNum(r.P_pct_normal)}</td>
+                  <td style={{textAlign:'right'}}>{fmtSigno(r.SPI1)}</td>
+                  <td style={{textAlign:'right'}}>{fmtNum(r.pct_area_sequia_sig)}</td><td style={{textAlign:'right'}}>{fmtNum(r.pct_area_exceso_sig)}</td>
+                  <td><span style={{background: anomColorNombre(r.estado_mes_nombre), color: Math.abs(r.estado_mes) >= 1 ? '#fff' : '#333', borderRadius:'4px', padding:'2px 6px', fontSize:'11px', fontWeight:600}}>{r.estado_mes_nombre}</span></td>
+                  <td style={{color: anomColorNombre(r.estado_3m_nombre), fontWeight:600, fontSize:'12px'}}>{r.estado_3m_nombre}</td>
+                </tr>))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function AnomaliaSection({ visible, onBack }) {
+      const [anom, setAnom] = useState(_anomCache);
+      const [err, setErr] = useState(null);
+      const [activeTab, setActiveTab] = useState('Mapa');
+      const [deptFilter, setDeptFilter] = useState('ALL');
+      const [alertOnly, setAlertOnly] = useState(false);
+      const [capa, setCapa] = useState('municipios');
+      const TABS = ['Mapa', 'Tabla', 'Verificar coordenadas', 'Metodología'];
+
+      useEffect(() => {
+        if (!visible || anom) return;
+        cargarAnomalia().then(setAnom).catch(e => setErr(String(e)));
+      }, [visible]);
+
+      const departments = useMemo(() => anom ? ['ALL', ...Array.from(new Set(anom.mpios.map(m => m.NOM_DPTO))).sort()] : ['ALL'], [anom]);
+      const filtrados = useMemo(() => !anom ? [] : anom.mpios
+        .filter(m => deptFilter === 'ALL' || m.NOM_DPTO === deptFilter)
+        .filter(m => !alertOnly || m.fuera_de_lo_esperado === 'Sí'), [anom, deptFilter, alertOnly]);
+      const lookup = useMemo(() => { const o = {}; (anom?.mpios ?? []).forEach(m => { o[m.COD_MPIO] = m.estado_mes_nombre; o[m.COD_MPIO.padStart(5, '0')] = m.estado_mes_nombre; }); return o; }, [anom]);
+
+      function descargar() {
+        const cols = ['COD_MPIO','NOM_MPIO','NOM_DPTO','mes','n_celdas','confiabilidad','P_mm','P_normal_mm','P_pct_normal','SPI1','SPI3',
+                      'pct_area_sequia_sig','pct_area_exceso_sig','Rx5day_pctl_max','estado_mes_nombre','estado_3m_nombre','fuera_de_lo_esperado'];
+        const csv = '﻿' + [cols.join(','), ...filtrados.map(r => cols.map(c => /,/.test(String(r[c] ?? '')) ? `"${r[c]}"` : (r[c] ?? '')).join(','))].join('\r\n');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+        a.download = `anomalia_lluvia_municipal_${anom.meta.mes}.csv`; a.click();
+      }
+
+      const header = (
+        <div className="ov-section-header">
+          <div className="ov-breadcrumb"><button onClick={onBack}>Resumen general</button>{' / Anomalía mensual de lluvia'}</div>
+          <div className="ov-section-title-row">
+            <div className="ov-section-title">Anomal&iacute;a Mensual de Lluvia</div>
+            {anom && <span className="ov-alert-badge" style={{background:'#6741d9'}}>{anom.meta.n_mpios_fuera} municipios fuera de lo esperado</span>}
+          </div>
+        </div>
+      );
+
+      if (!anom) return (
+        <div className={`ov-content-section${visible ? ' ov-visible' : ''}`}>
+          {header}
+          <div style={{color:'var(--text-muted)', padding:'24px', fontSize:'13px'}}>
+            {err ? <>&#x26A0; No se pudieron cargar los datos ({err}). Se generan en la secci&oacute;n 7 de <code>lectura rag.ipynb</code>.</> : 'Cargando…'}
+          </div>
+        </div>
+      );
+
+      const pa = anom.meta.pct_area;
+      const nSeq = anom.mpios.filter(m => ANOM_SEQUIA_SIG.includes(m.estado_mes_nombre)).length;
+      const nExc = anom.mpios.filter(m => ANOM_EXCESO_SIG.includes(m.estado_mes_nombre)).length;
+      return (
+        <div className={`ov-content-section${visible ? ' ov-visible' : ''}`}>
+          {header}
+          <div style={{color:'var(--text-muted)', fontSize:'13px', margin:'-8px 0 14px'}}>
+            Mes analizado: <b>{anom.meta.mes_nombre}</b> &mdash; comparado con la normal {anom.meta.referencia} del mismo mes &middot; {anom.meta.fuente} &middot;
+            ONI {anom.meta.oni.temporada}: <b>{fmtSigno(anom.meta.oni.valor, 1)} &deg;C</b>
+          </div>
+          <OvSubTabs tabs={TABS} active={activeTab} accentColor="#6741d9" onSelect={setActiveTab} />
+          <div style={{background:'var(--bg-primary)'}}>
+            <div className="dashboard-main">
+              <div className="kpi-grid reveal visible">
+                <KpiCard label="Municipios con sequía fuera de lo esperado" value={nSeq} icon={ICONS.sequia} accent="red" sub="sequía severa o extrema" />
+                <KpiCard label="Municipios con exceso fuera de lo esperado" value={nExc} icon={ICONS.precipMax} sub="exceso severo o extremo" />
+                <KpiCard label="Área del país en sequía significativa" value={`${fmtNum(pa['Sequía severa'] + pa['Sequía extrema'], 1)}%`} icon={ICONS.alerta} accent="gold" sub="lo esperado por azar: ~7%" />
+                <KpiCard label="Área del país en exceso significativo" value={`${fmtNum(pa['Exceso severo'] + pa['Exceso extremo'], 1)}%`} icon={ICONS.precipMedia} sub="lo esperado por azar: ~7%" />
+              </div>
+
+              {activeTab === 'Mapa' && (
+                <div className="map-layout">
+                  <div className="map-main">
+                    <div style={{display:'flex', gap:'8px', marginBottom:'8px', flexWrap:'wrap', alignItems:'center'}}>
+                      {[['municipios','Por municipio'],['celdas','Por celda (5 km)']].map(([k, t]) => (
+                        <button key={k} onClick={() => setCapa(k)} className="btn"
+                          style={{borderRadius:'20px', fontSize:'12px', background: capa === k ? '#6741d9' : 'transparent', color: capa === k ? '#fff' : 'var(--text-muted)', border: capa === k ? 'none' : '1px solid var(--border-strong)'}}>{t}</button>
+                      ))}
+                      <span className="hint-text" style={{margin:'0 0 0 6px'}}>{capa === 'celdas' ? 'Clic en el mapa = resultado en ese punto' : 'Clic en un municipio = su resumen'}</span>
+                    </div>
+                    <AnomaliaMap anom={anom} mpios={filtrados} visible={visible && activeTab === 'Mapa'} capa={capa} />
+                  </div>
+                  <div className="map-side side-panel">
+                    <FilterBox departments={departments} deptFilter={deptFilter} alertOnly={alertOnly}
+                      onDeptChange={setDeptFilter} onAlertToggle={() => setAlertOnly(v => !v)} onDownload={descargar}
+                      alertLabel="Solo municipios fuera de lo esperado" />
+                    <StatsBox filteredCount={filtrados.length} total={anom.mpios.length} />
+                    <CarteraBoxSection indicador="anomalia_sequia" alertaLookup={lookup} alertTargets={ANOM_SEQUIA_SIG}
+                      alertLabel={`sequía severa o extrema en ${anom.meta.mes_nombre}`} dataFecha={anom.meta.mes} />
+                    <CarteraBoxSection indicador="anomalia_exceso" alertaLookup={lookup} alertTargets={ANOM_EXCESO_SIG}
+                      alertLabel={`exceso de lluvia severo o extremo en ${anom.meta.mes_nombre}`} dataFecha={anom.meta.mes} />
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'Tabla' && <AnomaliaTableBox rows={filtrados} />}
+
+              {activeTab === 'Verificar coordenadas' && <AnomaliaCheckerPanel anom={anom} />}
+
+              {activeTab === 'Metodología' && (
+                <div style={{padding:'32px 24px'}}>
+                  <div style={{maxWidth:'960px', margin:'0 auto', color:'#ccc', fontSize:'13px', lineHeight:1.7}}>
+                    <div style={{fontFamily:"'Cormorant Garamond',serif", fontSize:'22px', fontWeight:600, color:'var(--accent-gold)', marginBottom:'4px'}}>
+                      Metodolog&iacute;a &middot; Anomal&iacute;a mensual de lluvia
+                    </div>
+                    <div style={{fontFamily:"'DM Mono',monospace", fontSize:'10px', color:'var(--text-muted)', letterSpacing:'0.1em', marginBottom:'20px'}}>
+                      CHIRPS 2.0 diario definitivo &middot; celdas de 0,05&deg; (~5,5 km) &middot; normal 1981-2010
+                    </div>
+                    <p><b style={{color:'#fff'}}>Pregunta.</b> &iquest;La lluvia del &uacute;ltimo mes completo fue normal o estuvo fuera de lo esperado para ese mismo mes del a&ntilde;o en cada lugar? Se compara con los 30 a&ntilde;os de 1981 a 2010, sin usar la fase de El Ni&ntilde;o o La Ni&ntilde;a (el ONI se muestra solo como contexto).</p>
+                    <p><b style={{color:'#fff'}}>SPI-1 y SPI-3.</b> El &Iacute;ndice Estandarizado de Precipitaci&oacute;n ajusta una distribuci&oacute;n gamma (con probabilidad de meses sin lluvia) a la lluvia del mes &mdash;o de los &uacute;ltimos 3 meses&mdash; en la normal, y expresa el valor actual como desviaciones de una normal est&aacute;ndar. Es una probabilidad: SPI &le; &minus;1,5 ocurre por azar en ~7% de los a&ntilde;os (1 de cada 15) y SPI &le; &minus;2 en ~2% (1 de cada 44); igual para valores positivos.</p>
+                    <p><b style={{color:'#fff'}}>Aguaceros.</b> El d&iacute;a y los 5 d&iacute;as m&aacute;s lluviosos del mes se comparan con los de 1981-2010 (percentil). Un mes puede tener un total normal y aun as&iacute; un aguacero fuera de lo com&uacute;n, que es lo que causa inundaciones y deslizamientos.</p>
+                    <div style={{fontWeight:600, color:'#fff', fontSize:'14px', margin:'14px 0 8px'}}>Clasificaci&oacute;n de cada celda</div>
+                    <table className="data-table" style={{marginBottom:'14px'}}>
+                      <thead><tr><th>Estado</th><th>Regla</th><th>&iquest;Fuera de lo esperado?</th></tr></thead>
+                      <tbody>
+                        {[['-3','SPI-1 ≤ −2','Sí'],['-2','SPI-1 ≤ −1,5','Sí'],['-1','SPI-1 ≤ −1','No'],['0','−1 < SPI-1 < 1','No'],
+                          ['1','SPI-1 ≥ 1','No'],['2','SPI-1 ≥ 1,5 o aguacero de 5 días ≥ percentil 95','Sí'],['3','SPI-1 ≥ 2 o aguacero récord 1981-2010','Sí']].map(([k, r, f]) => (
+                          <tr key={k}><td><span style={{color: ANOM_COLORES[k], fontWeight:700}}>&#9632;</span> {ANOM_ESTADOS[k]}</td><td>{r}</td><td>{f}</td></tr>))}
+                      </tbody>
+                    </table>
+                    <p><b style={{color:'#fff'}}>Municipios.</b> Cada celda que toca el municipio (MGN 2024 del DANE) pesa seg&uacute;n el &aacute;rea de intersecci&oacute;n. El estado del municipio usa el SPI-1 promedio y se eleva a &laquo;severo&raquo; si m&aacute;s de la mitad de su &aacute;rea est&aacute; en sequ&iacute;a o exceso significativo. San Andr&eacute;s y Providencia quedan &laquo;Sin datos&raquo; porque CHIRPS no cubre las islas.</p>
+                    <p><b style={{color:'#fff'}}>Coordenadas.</b> Un punto toma los valores de la celda de 0,05&deg; que lo contiene; si esa celda no tiene dato (mar, borde), la celda con dato m&aacute;s cercana a menos de 15 km.</p>
+                    <p><b style={{color:'#fff'}}>Limitaciones.</b> CHIRPS combina sat&eacute;lite y estaciones; en zonas con pocas estaciones (Pac&iacute;fico, Amazon&iacute;a, alta monta&ntilde;a) puede mostrar patrones en bloque. La versi&oacute;n definitiva se publica con 2 a 3 semanas de rezago, por eso el tablero muestra el &uacute;ltimo mes completo definitivo.</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     function OverviewDashboard({ allData, amenazasData, alertaHistData, alertaHistRows, apData, ecoData, incendiosData, terrData, acumAnualData, dataFecha }) {
       const [activeSection, setActiveSection] = React.useState(null);
 
@@ -4801,6 +5282,7 @@
             <LluviasSection          visible={activeSection === 'lluvias'}          onBack={goBack} data={allData}       alertaHistData={alertaHistData} alertaHistRows={alertaHistRows} dataFecha={dataFecha} />
             <SequiasSection          visible={activeSection === 'sequias'}          onBack={goBack} data={alertaHistRows} dataFecha={dataFecha} />
             <AcumAnualSection        visible={activeSection === 'acumulado_anual'}  onBack={goBack} data={acumAnualData} />
+            <AnomaliaSection         visible={activeSection === 'anomalia_mensual'} onBack={goBack} />
             <DeslizSection           visible={activeSection === 'deslizamientos'}   onBack={goBack} amenazasData={amenazasData} dataFecha={dataFecha} />
             <IncendiosSection        visible={activeSection === 'incendios'}        onBack={goBack} incendiosData={incendiosData} amenazasData={amenazasData} />
             <AreasProtegidasSection  visible={activeSection === 'areas_protegidas'} onBack={goBack} apData={apData} ecoData={ecoData} />

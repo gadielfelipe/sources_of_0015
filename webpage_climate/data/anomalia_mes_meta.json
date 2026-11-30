@@ -1,0 +1,40 @@
+{
+ "mes": "2026-10",
+ "mes_nombre": "octubre de 2026",
+ "ultimo_dia_datos": "2026-10-31",
+ "generado": "2026-11-29",
+ "referencia": "1981-2010",
+ "fuente": "CHIRPS v2.0 diario 0,05° definitivo (UCSB-CHC)",
+ "grilla": {
+  "lat0": -4.275000095367432,
+  "lon0": -81.7750015258789,
+  "paso": 0.05,
+  "nlat": 356,
+  "nlon": 300
+ },
+ "bounds": [
+  [
+   -4.300000190734863,
+   -81.80000305175781
+  ],
+  [
+   13.499999046325684,
+   -66.80000305175781
+  ]
+ ],
+ "oni": {
+  "temporada": "ASO 2026",
+  "valor": 2.46
+ },
+ "pct_area": {
+  "Sequía extrema": 3.9,
+  "Sequía severa": 5.2,
+  "Sequía moderada": 7.3,
+  "Normal": 66.3,
+  "Exceso moderado": 6.8,
+  "Exceso severo": 4.0,
+  "Exceso extremo": 6.4
+ },
+ "n_celdas": 38079,
+ "n_mpios_fuera": 180
+}
