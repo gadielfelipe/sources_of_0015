@@ -1,8 +1,8 @@
 {
- "mes": "2026-10",
- "mes_nombre": "octubre de 2026",
- "ultimo_dia_datos": "2026-10-31",
- "generado": "2026-12-14",
+ "mes": "2026-11",
+ "mes_nombre": "noviembre de 2026",
+ "ultimo_dia_datos": "2026-11-30",
+ "generado": "2026-12-29",
  "referencia": "1981-2010",
  "fuente": "CHIRPS v2.0 diario 0,05° definitivo (UCSB-CHC)",
  "grilla": {
@@ -27,14 +27,14 @@
   "valor": 2.46
  },
  "pct_area": {
-  "Sequía extrema": 3.9,
-  "Sequía severa": 5.2,
-  "Sequía moderada": 7.3,
-  "Normal": 66.3,
-  "Exceso moderado": 6.8,
-  "Exceso severo": 4.0,
-  "Exceso extremo": 6.4
+  "Sequía extrema": 27.3,
+  "Sequía severa": 20.0,
+  "Sequía moderada": 19.9,
+  "Normal": 30.8,
+  "Exceso moderado": 0.6,
+  "Exceso severo": 0.6,
+  "Exceso extremo": 0.9
  },
  "n_celdas": 38079,
- "n_mpios_fuera": 180
+ "n_mpios_fuera": 575
 }
